@@ -17,6 +17,7 @@ from comun import (
 from privacidad import (
     clave_empresa,
     correos_en,
+    preparar_reemplazos,
     patron_flexible,
     sanear_texto,
     telefonos_en,
@@ -250,6 +251,7 @@ def anonimizar(
             reemplazos.append((valor, fila["codigo"], False))
         else:
             reemplazos.append((valor, "", False))
+    reemplazos_compilados = preparar_reemplazos(reemplazos)
     modelos = sorted(
         {str(registro["modelo"]) for registro in registros if registro["modelo"]},
         key=len,
@@ -266,7 +268,7 @@ def anonimizar(
                     lambda coincidencia: proteger_modelo(coincidencia.group(0), protegidos),
                     resultado,
                 )
-        resultado = sanear_texto(resultado, reemplazos)
+        resultado = sanear_texto(resultado, reemplazos_compilados)
         for indice_modelo, modelo_original in enumerate(protegidos):
             resultado = resultado.replace(f"\uE100{indice_modelo}\uE101", modelo_original)
         return resultado

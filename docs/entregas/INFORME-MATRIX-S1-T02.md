@@ -12,7 +12,8 @@ reporte se guarda en `datos_privados/reportes_codigos.csv`. Ambos archivos conti
 sensibles, están ignorados por Git y deben entregarse a Coordinación por un canal
 autorizado. `scripts/verificar_anonimizacion.py` busca valores registrados en `fuentes/`
 y `wiki-*`, admite `--revertir CODIGO REPORTE` y termina con código 1 cuando encuentra una
-coincidencia.
+coincidencia. Los patrones para los datos conocidos se compilan una vez por ejecución y
+se aplican en una pasada por texto libre.
 
 ## Batería sintética ejecutada
 
@@ -43,6 +44,25 @@ python -m unittest discover -s pruebas -v
 Resultado: dos pruebas de integración pasaron (`OK`), cubriendo 100 reportes de limpieza,
 cero campos perdidos, cero coincidencias, detección con salida 1, persistencia de códigos,
 modelo/fechas/números cortos y reversión. No se usaron exportaciones ni datos reales.
+
+## Ejecución adicional con 100 reportes sintéticos
+
+Se generó una exportación sintética local y se procesó de principio a fin. Resultados:
+
+```text
+Reportes procesados: 100
+Campos con contenido: entrada=1967, salida=1967, perdidos=0
+Reducción estimada: 87.4%
+Reportes anonimizados: 100
+Clientes codificados: 100
+Tiempo de anonimización: 00:00:02.7486103
+Verificación correcta: 0 coincidencias en 100 archivos.
+```
+
+En esos mismos 100 archivos, una inyección de un nombre sintético produjo una coincidencia
+y código de salida 1; al retirar la inyección, la verificación volvió a 0. La reversión de
+`CLI-0001` con `R-000001` devolvió el nombre sintético correspondiente. Las dos pruebas
+automatizadas volvieron a terminar en `OK`.
 
 ## Suposiciones y límites
 
