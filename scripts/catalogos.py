@@ -22,6 +22,23 @@ RUTA_MUESTRA = Path("datos_privados/muestra_otro_motivos.jsonl")
 RUTA_EXPORTACION = Path("config/catalogos/exportacion_motivos_v1.json")
 REGEX_REPORTE = re.compile(r"R-\d{6}")
 NOTA_EXPORTACION = "formato pendiente de confirmar con P3"
+TIPOS_CATALOGOS_BASE = {
+    "causas": "CAU",
+    "equipos": "EQM",
+    "tecnicos": "TEC",
+    "repuestos": "REP",
+}
+CAUSAS_CERRADAS = {f"CAU-{numero:02d}" for numero in range(1, 9)}
+NOMBRES_CAUSAS_CERRADAS = {
+    "CAU-01": "cabezal seco por falta de uso",
+    "CAU-02": "damper o filtro gastado",
+    "CAU-03": "tinta de terceros",
+    "CAU-04": "falla electrica del local",
+    "CAU-05": "manipulacion del operador",
+    "CAU-06": "desgaste normal",
+    "CAU-07": "falla de fabrica",
+    "CAU-08": "no se determino",
+}
 
 
 def normalizar(texto: Any) -> str:
@@ -364,6 +381,153 @@ def exportar_catalogo(catalogo: dict[str, Any], salida: Path) -> None:
     print(f"Catálogo exportado: versión={catalogo['version']}; nota={NOTA_EXPORTACION}.")
 
 
+def cargar_catalogo_base(
+    tipo: str,
+    directorio: Path = Path("config/catalogos"),
+) -> dict[str, Any]:
+    if tipo not in TIPOS_CATALOGOS_BASE:
+        raise ValueError(f"Tipo de catálogo base desconocido: {tipo}.")
+    ruta = directorio / f"{tipo}.json"
+    try:
+        catalogo = json.loads(ruta.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise ValueError(f"JSON inválido en {ruta}: {error}") from error
+    if not isinstance(catalogo, dict):
+        raise ValueError(f"El catálogo {tipo} debe ser un objeto JSON.")
+    validar_catalogo_base(tipo, catalogo)
+    return catalogo
+
+
+def validar_catalogo_base(tipo: str, catalogo: dict[str, Any]) -> None:
+    if tipo not in TIPOS_CATALOGOS_BASE:
+        raise ValueError(f"Tipo de catálogo base desconocido: {tipo}.")
+    requeridos = {"version", "estado", "origen", "items"}
+    faltantes = sorted(requeridos - catalogo.keys())
+    if faltantes:
+        raise ValueError(f"{tipo}: faltan campos: {', '.join(faltantes)}.")
+    if not all(
+        isinstance(catalogo[campo], str) and catalogo[campo].strip()
+        for campo in ("version", "estado", "origen")
+    ):
+        raise ValueError(f"{tipo}: versión, estado y origen deben ser texto no vacío.")
+    if not isinstance(catalogo["items"], list):
+        raise ValueError(f"{tipo}: `items` debe ser una lista.")
+    if tipo != "tecnicos" and not catalogo["items"]:
+        raise ValueError(f"{tipo}: el catálogo no puede estar vacío.")
+
+    prefijo = TIPOS_CATALOGOS_BASE[tipo]
+    ids: set[str] = set()
+    variantes: dict[str, str] = {}
+    patron_id = re.compile(rf"^{prefijo}-\d{{2}}$")
+    for indice, item in enumerate(catalogo["items"], start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"{tipo}: el elemento {indice} debe ser un objeto.")
+        if not {"id", "nombre", "variantes"}.issubset(item):
+            raise ValueError(f"{tipo}: el elemento {indice} requiere id, nombre y variantes.")
+        identificador = item["id"]
+        nombre = item["nombre"]
+        if not isinstance(identificador, str) or not patron_id.fullmatch(identificador):
+            raise ValueError(f"{tipo}: ID inválido en el elemento {indice}.")
+        if identificador in ids:
+            raise ValueError(f"{tipo}: ID repetido {identificador}.")
+        ids.add(identificador)
+        if not isinstance(nombre, str) or not normalizar(nombre):
+            raise ValueError(f"{tipo}: nombre vacío para {identificador}.")
+        if not isinstance(item["variantes"], list):
+            raise ValueError(f"{tipo}: variantes debe ser una lista para {identificador}.")
+        if tipo == "tecnicos":
+            if nombre != identificador:
+                raise ValueError("El catálogo de técnicos solo puede contener códigos TEC-xx.")
+            if not all(
+                isinstance(variante, str)
+                and re.fullmatch(r"TEC[\s-]*\d{2}", variante, re.IGNORECASE)
+                for variante in item["variantes"]
+            ):
+                raise ValueError("Las variantes de técnicos solo pueden ser códigos TEC-xx.")
+        for variante in [nombre, *item["variantes"]]:
+            if not isinstance(variante, str) or not normalizar(variante):
+                raise ValueError(f"{identificador}: variante vacía o inválida.")
+            clave = normalizar(variante)
+            propietario = variantes.get(clave)
+            if propietario is not None and propietario != identificador:
+                raise ValueError(
+                    f"{tipo}: variante compartida por {propietario} y {identificador}."
+                )
+            variantes[clave] = identificador
+
+        if tipo == "equipos":
+            linea = item.get("linea")
+            cabezales = item.get("cabezales")
+            ancho_mm = item.get("ancho_mm")
+            if not isinstance(linea, str) or not linea.strip():
+                raise ValueError(f"{identificador}: falta línea de impresión.")
+            if isinstance(cabezales, bool) or not isinstance(cabezales, int) or cabezales < 1:
+                raise ValueError(f"{identificador}: cantidad de cabezales inválida.")
+            if isinstance(ancho_mm, bool) or not isinstance(ancho_mm, int) or ancho_mm < 1:
+                raise ValueError(f"{identificador}: ancho en mm inválido.")
+        elif tipo == "repuestos" and item.get("tipo_repuesto") not in {
+            "consumible",
+            "no_consumible",
+        }:
+            raise ValueError(f"{identificador}: tipo de repuesto inválido.")
+
+    if tipo == "causas":
+        if ids != CAUSAS_CERRADAS:
+            raise ValueError("Causas debe conservar la lista cerrada CAU-01 a CAU-08.")
+        nombres = {item["id"]: normalizar(item["nombre"]) for item in catalogo["items"]}
+        if nombres != NOMBRES_CAUSAS_CERRADAS:
+            raise ValueError("Causas debe conservar los ocho nombres canónicos propuestos.")
+
+    huerfanas = catalogo.get("variantes_huerfanas", [])
+    if not isinstance(huerfanas, list) or huerfanas:
+        raise ValueError(f"{tipo}: el catálogo contiene variantes huérfanas.")
+
+
+def resolver_catalogo_base(texto: str, catalogo: dict[str, Any]) -> str | None:
+    clave = normalizar(texto)
+    if not clave:
+        return None
+    for item in catalogo["items"]:
+        if clave == normalizar(item["nombre"]) or any(
+            clave == normalizar(variante) for variante in item["variantes"]
+        ):
+            return item["id"]
+    return None
+
+
+def calcular_cobertura_base(
+    tipo: str,
+    valores: list[str],
+    catalogo: dict[str, Any],
+    origen: str,
+) -> dict[str, Any]:
+    validar_catalogo_base(tipo, catalogo)
+    entradas = [valor for valor in valores if isinstance(valor, str) and normalizar(valor)]
+    conteos: Counter[str] = Counter()
+    huerfanas: Counter[str] = Counter()
+    for valor in entradas:
+        identificador = resolver_catalogo_base(valor, catalogo)
+        if identificador is None:
+            huerfanas[valor] += 1
+        else:
+            conteos[identificador] += 1
+    reconocidos = sum(conteos.values())
+    porcentaje = (100.0 * reconocidos / len(entradas)) if entradas else None
+    return {
+        "catalogo": tipo,
+        "origen": origen,
+        "total": len(entradas),
+        "reconocidos": reconocidos,
+        "sin_correspondencia": sum(huerfanas.values()),
+        "porcentaje": porcentaje,
+        "conteos": dict(sorted(conteos.items())),
+        "variantes_huerfanas": [
+            {"texto": valor, "cantidad": cantidad}
+            for valor, cantidad in sorted(huerfanas.items())
+        ],
+    }
+
+
 def crear_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--catalogo", type=Path, default=RUTA_CATALOGO)
@@ -387,12 +551,68 @@ def crear_parser() -> argparse.ArgumentParser:
 
     exportar = subcomandos.add_parser("exportar", help="Exportar una versión neutra del catálogo.")
     exportar.add_argument("--salida", type=Path, default=RUTA_EXPORTACION)
+
+    validar_base = subcomandos.add_parser(
+        "base-validar",
+        help="Validar los catálogos base de causas, equipos, técnicos y repuestos.",
+    )
+    validar_base.add_argument("--directorio", type=Path, default=Path("config/catalogos"))
+
+    cobertura_base = subcomandos.add_parser(
+        "base-cobertura",
+        help="Medir cobertura desde una entrada JSON y guardar variantes desconocidas en privado.",
+    )
+    cobertura_base.add_argument("tipo", choices=sorted(TIPOS_CATALOGOS_BASE))
+    cobertura_base.add_argument("entrada", type=Path)
+    cobertura_base.add_argument("--directorio", type=Path, default=Path("config/catalogos"))
+    cobertura_base.add_argument(
+        "--salida",
+        type=Path,
+        default=Path("datos_privados/cobertura_catalogos.json"),
+    )
     return parser
 
 
 def main(argumentos: list[str] | None = None) -> int:
     opciones = crear_parser().parse_args(argumentos)
     try:
+        if opciones.comando == "base-validar":
+            for tipo in TIPOS_CATALOGOS_BASE:
+                catalogo_base = cargar_catalogo_base(tipo, opciones.directorio)
+                print(f"{tipo}: catálogo válido; elementos={len(catalogo_base['items'])}.")
+            return 0
+        if opciones.comando == "base-cobertura":
+            entrada = json.loads(opciones.entrada.read_text(encoding="utf-8"))
+            if not isinstance(entrada, dict) or not isinstance(entrada.get("valores"), list):
+                raise ValueError("La entrada debe ser un JSON con una lista `valores`.")
+            origen = entrada.get("origen", "local_no_verificado")
+            if not isinstance(origen, str):
+                raise ValueError("El campo `origen` debe ser texto.")
+            resultado = calcular_cobertura_base(
+                opciones.tipo,
+                entrada["valores"],
+                cargar_catalogo_base(opciones.tipo, opciones.directorio),
+                origen,
+            )
+            _escribir_json(opciones.salida, resultado)
+            etiqueta = (
+                "Cobertura sintética"
+                if normalizar(origen) == "sintetico"
+                else "Cobertura local; origen no verificado"
+            )
+            porcentaje = (
+                "sin entradas"
+                if resultado["porcentaje"] is None
+                else f"{resultado['porcentaje']:.2f}%"
+            )
+            print(
+                f"{etiqueta} ({opciones.tipo}): "
+                f"reconocidos={resultado['reconocidos']}/{resultado['total']}; "
+                f"sin_correspondencia={resultado['sin_correspondencia']}; "
+                f"cobertura={porcentaje}."
+            )
+            print("Variantes detalladas guardadas en datos_privados/.")
+            return 0
         catalogo = cargar_catalogo(opciones.catalogo)
         if opciones.comando == "candidatos":
             generar_candidatos(opciones.carpeta, catalogo, opciones.salida)
